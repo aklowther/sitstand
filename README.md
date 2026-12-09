@@ -22,11 +22,11 @@ Control your UPLIFT or Jiecang-based standing desk via Bluetooth Low Energy (BLE
 
 ```bash
 # Clone the repository
-git clone https://github.com/graiz/sitstand.git
+git clone https://github.com/aklowther/sitstand.git
 cd sitstand
 
 # Install dependencies
-pip install bleak aiohttp
+pip install -r requirements.txt
 ```
 
 ## Usage
@@ -74,6 +74,77 @@ The web interface includes:
 Open `index.html` directly in Chrome, Edge, or Opera for a Web Bluetooth version that connects directly from your browser without needing the Python server.
 
 > Note: Web Bluetooth requires a compatible browser (Chrome, Edge, Opera) and HTTPS or localhost.
+
+## Raspberry Pi Deployment (API for agents)
+
+Run `desk_server.py` on a Raspberry Pi within Bluetooth range of the desk, and expose it to agents through LiteLLM.
+
+### Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DESK_HOST` | `127.0.0.1` | Address to listen on (`0.0.0.0` for LAN) |
+| `DESK_PORT` | `8080` | Port |
+| `DESK_API_TOKEN` | unset | Bearer token required on `/api/*`. Unset = no auth (local use only) |
+| `DESK_ID` | `99B319` | Last 6 hex digits of the desk's BLE MAC, used for discovery |
+
+`/` (dashboard) and `/openapi.yaml` are always open; the dashboard prompts for the token and stores it in the browser.
+
+### Install
+
+```bash
+sudo apt install -y python3-venv bluez git
+sudo useradd --system --home /var/lib/sitstand --create-home --groups bluetooth sitstand
+sudo git clone https://github.com/aklowther/sitstand.git /opt/sitstand
+sudo python3 -m venv /opt/sitstand/.venv
+sudo /opt/sitstand/.venv/bin/pip install -r /opt/sitstand/requirements.txt
+
+sudo mkdir -p /etc/sitstand
+sudo cp /opt/sitstand/deploy/sitstand.env.example /etc/sitstand/sitstand.env
+sudo sed -i "s/^DESK_API_TOKEN=.*/DESK_API_TOKEN=$(openssl rand -hex 32)/" /etc/sitstand/sitstand.env
+sudo chmod 600 /etc/sitstand/sitstand.env
+
+sudo cp /opt/sitstand/deploy/sitstand.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sitstand
+journalctl -u sitstand -f
+```
+
+To update: `cd /opt/sitstand && sudo git pull && sudo systemctl restart sitstand`.
+
+### Verify
+
+```bash
+TOKEN=$(sudo grep DESK_API_TOKEN /etc/sitstand/sitstand.env | cut -d= -f2)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/status
+curl -H "Authorization: Bearer $TOKEN" -X POST -d '{"command":"stand"}' http://localhost:8080/api/command
+```
+
+### API
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/status` | `{connected, height_mm, height_in, variant}` |
+| POST | `/api/command` | `{"command": "sit\|stand\|up\|down\|stop\|mem3\|mem4"}`, auto-connects |
+| GET | `/api/activity` | Sit/stand history |
+| POST | `/api/connect`, `/api/disconnect` | Manage the BLE connection |
+
+Errors: `400` bad/unknown command, `401` bad token, `503` desk unreachable, `500` desk rejected the command.
+
+### LiteLLM (MCP)
+
+The service publishes an OpenAPI spec at `/openapi.yaml`. LiteLLM can turn it into MCP tools (`get_desk_status`, `send_desk_command`, `get_desk_activity`), so agents reach the desk through the gateway. For example:
+
+```yaml
+mcp_servers:
+  sitstand:
+    url: https://sitstand.internal.lowther.me
+    spec_path: https://sitstand.internal.lowther.me/openapi.yaml
+    auth_type: bearer_token
+    auth_value: os.environ/SITSTAND_API_TOKEN
+```
+
+Check the exact keys against your LiteLLM version's MCP docs. If you proxy through nginx, set `proxy_read_timeout` to at least 60s, because a cold Bluetooth connect can take about 25s.
 
 ## How It Works
 

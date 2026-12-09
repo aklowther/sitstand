@@ -1,0 +1,24 @@
+[Unit]
+Description=SitStand desk API (BLE standing desk controller)
+After=network-online.target bluetooth.target
+Wants=network-online.target bluetooth.target
+
+[Service]
+Type=simple
+User=sitstand
+Group=sitstand
+SupplementaryGroups=bluetooth
+WorkingDirectory=/opt/sitstand
+EnvironmentFile=/etc/sitstand/sitstand.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/sitstand/.venv/bin/python /opt/sitstand/desk_server.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/sitstand
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

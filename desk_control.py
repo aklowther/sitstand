@@ -6,6 +6,7 @@ Protocol adapted from https://github.com/librick/uplift-ble
 Supports multiple desk variants with proper packet formatting and wake sequence.
 """
 import asyncio
+import os
 from datetime import datetime
 from pathlib import Path
 from dataclasses import dataclass
@@ -19,7 +20,8 @@ LOG_FILE = Path.home() / ".desk_log"
 
 # Desk identifier - last 6 hex digits of MAC address
 # Appears in BLE device name as "BLE Device 99B319"
-DESK_ID = "99B319"
+# Override with the DESK_ID environment variable.
+DESK_ID = os.environ.get("DESK_ID", "99B319").upper()
 
 
 @dataclass

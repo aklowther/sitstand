@@ -1,0 +1,108 @@
+openapi: 3.0.3
+info:
+  title: SitStand Desk API
+  version: 1.0.0
+  description: >
+    Control a UPLIFT/Jiecang standing desk over Bluetooth. Use get_desk_status to
+    read the current height, and send_desk_command to move it. "sit" and "stand"
+    move to the saved presets; "up"/"down" nudge it a short distance; "stop" halts
+    any motion. The first command after idle may take up to ~25s while Bluetooth connects.
+servers:
+  - url: https://sitstand.internal.lowther.me
+security:
+  - bearerAuth: []
+paths:
+  /api/status:
+    get:
+      operationId: get_desk_status
+      summary: Get the desk's connection state and current height.
+      responses:
+        "200":
+          description: Current desk status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/command:
+    post:
+      operationId: send_desk_command
+      summary: Move the desk (sit, stand, up, down, stop, mem3, mem4).
+      description: >
+        sit = preset 1 (sitting height), stand = preset 2 (standing height),
+        up/down = short nudge, stop = halt motion, mem3/mem4 = presets 3 and 4.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command]
+              properties:
+                command:
+                  type: string
+                  enum: [sit, stand, up, down, stop, mem3, mem4]
+      responses:
+        "200":
+          description: Command sent to the desk.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  command: {type: string}
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+  /api/activity:
+    get:
+      operationId: get_desk_activity
+      summary: Get sit/stand history (daily stats, hourly distribution, recent events).
+      responses:
+        "200":
+          description: Activity summary.
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Status:
+      type: object
+      properties:
+        connected: {type: boolean}
+        height_mm: {type: number, nullable: true}
+        height_in: {type: number, nullable: true}
+        variant: {type: string, nullable: true}
+    Error:
+      type: object
+      properties:
+        success: {type: boolean}
+        error: {type: string}
+        needed_connection: {type: boolean}
+  responses:
+    Unauthorized:
+      description: Missing or invalid bearer token.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Error:
+      description: Command rejected or desk unreachable.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"

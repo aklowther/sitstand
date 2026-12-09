@@ -7,6 +7,8 @@ Uses the desk_control module for reliable BLE communication.
 """
 
 import asyncio
+import hmac
+import os
 from aiohttp import web
 import json
 from pathlib import Path
@@ -1090,9 +1092,26 @@ async def handle_index(request):
             initDesk3D();
         });
 
+        // API token support: when the server requires a bearer token, prompt once
+        // and remember it in localStorage.
+        async function apiFetch(url, options = {}, retried = false) {
+            const token = localStorage.getItem('deskApiToken');
+            const headers = Object.assign({}, options.headers || {});
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+            const response = await fetch(url, Object.assign({}, options, { headers }));
+            if (response.status === 401 && !retried) {
+                const entered = window.prompt('Desk API token:');
+                if (entered) {
+                    localStorage.setItem('deskApiToken', entered.trim());
+                    return apiFetch(url, options, true);
+                }
+            }
+            return response;
+        }
+
         async function updateStatus() {
             try {
-                const response = await fetch('/api/status');
+                const response = await apiFetch('/api/status');
                 const data = await response.json();
 
                 connected = data.connected;
@@ -1150,7 +1169,7 @@ async def handle_index(request):
             showDelayedLoading(true);
 
             try {
-                const response = await fetch('/api/command', {
+                const response = await apiFetch('/api/command', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ command: cmd })
@@ -1187,7 +1206,7 @@ async def handle_index(request):
 
         async function loadActivityData() {
             try {
-                const response = await fetch('/api/activity');
+                const response = await apiFetch('/api/activity');
                 const data = await response.json();
 
                 updateDailyChart(data.daily_stats);
@@ -1380,9 +1399,12 @@ async def handle_index(request):
 
 async def handle_status(request):
     """Return current status"""
+    height_mm = round(current_height, 1) if connected and current_height else None
     return web.json_response({
         'connected': connected,
-        'height': current_height if connected else None,
+        'height': current_height if connected else None,  # used by dashboard
+        'height_mm': height_mm,
+        'height_in': round(height_mm / 25.4, 1) if height_mm else None,
         'variant': current_config.variant_name if current_config else None
     })
 
@@ -1418,38 +1440,43 @@ async def ensure_connected():
         return False
 
 
+VALID_COMMANDS = frozenset({'sit', 'stand', 'up', 'down', 'stop', 'mem3', 'mem4'})
+
+
+def _error(status: int, message: str, **extra):
+    return web.json_response({'success': False, 'error': message, **extra}, status=status)
+
+
 async def handle_command(request):
     """Handle desk commands with implicit connection"""
     try:
         data = await request.json()
-        command = data.get('command')
+    except Exception:
+        return _error(400, 'Request body must be JSON: {"command": "<name>"}')
+    if not isinstance(data, dict):
+        return _error(400, 'Request body must be a JSON object: {"command": "<name>"}')
 
-        # Map mem3/mem4 to actual command names if needed
-        cmd_map = {
-            'mem3': 'mem3',
-            'mem4': 'mem4',
-        }
-        cmd = cmd_map.get(command, command)
+    cmd = data.get('command')
+    if cmd not in VALID_COMMANDS:
+        return _error(400, f"Unknown command {cmd!r}. Valid: {', '.join(sorted(VALID_COMMANDS))}")
 
-        # Auto-connect if needed
+    try:
         if not await ensure_connected():
-            return web.json_response({
-                'success': False,
-                'error': 'Could not connect to desk. Make sure it is powered on.',
-                'needed_connection': True
-            })
+            return _error(503, 'Could not connect to desk. Make sure it is powered on.',
+                          needed_connection=True)
 
-        # For mem3/mem4, we need to add them to COMMANDS if not present
-        if cmd == 'mem3' and cmd not in COMMANDS:
+        if cmd == 'mem3':
             success = await send_memory_command(3)
-        elif cmd == 'mem4' and cmd not in COMMANDS:
+        elif cmd == 'mem4':
             success = await send_memory_command(4)
         else:
             success = await send_desk_command(cmd)
-
-        return web.json_response({'success': success})
     except Exception as e:
-        return web.json_response({'success': False, 'error': str(e)})
+        return _error(500, str(e))
+
+    if not success:
+        return _error(500, f'Desk did not accept command {cmd!r}')
+    return web.json_response({'success': True, 'command': cmd})
 
 
 async def send_memory_command(slot: int):
@@ -1503,25 +1530,66 @@ async def on_shutdown(app):
     await disconnect_from_desk()
 
 
-def main():
-    app = web.Application()
+OPENAPI_FILE = Path(__file__).resolve().parent / 'openapi.yaml'
+OPEN_PATHS = {'/', '/openapi.yaml'}
+
+
+def token_from_env():
+    """Return the API token from DESK_API_TOKEN, or None if unset/blank."""
+    token = os.environ.get('DESK_API_TOKEN', '').strip()
+    return token or None
+
+
+def make_auth_middleware(token: str):
+    expected = f'Bearer {token}'.encode()
+
+    @web.middleware
+    async def auth_middleware(request, handler):
+        if request.path not in OPEN_PATHS:
+            provided = request.headers.get('Authorization', '').encode()
+            if not hmac.compare_digest(provided, expected):
+                return web.json_response(
+                    {'success': False, 'error': 'Unauthorized'}, status=401,
+                    headers={'WWW-Authenticate': 'Bearer'})
+        return await handler(request)
+
+    return auth_middleware
+
+
+async def handle_openapi(request):
+    return web.FileResponse(OPENAPI_FILE, headers={'Content-Type': 'application/yaml'})
+
+
+def create_app(token=None) -> web.Application:
+    middlewares = [make_auth_middleware(token)] if token else []
+    app = web.Application(middlewares=middlewares)
     app.router.add_get('/', handle_index)
+    app.router.add_get('/openapi.yaml', handle_openapi)
     app.router.add_get('/api/status', handle_status)
     app.router.add_get('/api/activity', handle_activity)
     app.router.add_post('/api/connect', handle_connect)
     app.router.add_post('/api/disconnect', handle_disconnect)
     app.router.add_post('/api/command', handle_command)
     app.on_shutdown.append(on_shutdown)
+    return app
 
-    print("="*70)
+
+def main():
+    host = os.environ.get('DESK_HOST', '127.0.0.1')
+    port = int(os.environ.get('DESK_PORT', '8080'))
+    token = token_from_env()
+    if not token and host not in ('127.0.0.1', 'localhost', '::1'):
+        print(f"WARNING: listening on {host} with no DESK_API_TOKEN set - the API is unauthenticated.")
+
+    print("=" * 70)
     print("UPLIFT DESK WEB CONTROLLER")
-    print("="*70)
-    print(f"\nServer starting at http://localhost:8080")
-    print(f"Open this URL in your browser to control your desk\n")
+    print("=" * 70)
+    print(f"\nServer starting at http://{host}:{port}")
+    print(f"API auth: {'bearer token required' if token else 'disabled'}")
     print("Press Ctrl+C to stop the server")
-    print("="*70 + "\n")
+    print("=" * 70 + "\n")
 
-    web.run_app(app, host='127.0.0.1', port=8080)
+    web.run_app(create_app(token), host=host, port=port)
 
 
 if __name__ == '__main__':

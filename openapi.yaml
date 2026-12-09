@@ -8,7 +8,7 @@ info:
     move to the saved presets; "up"/"down" nudge it a short distance; "stop" halts
     any motion. The first command after idle may take up to ~25s while Bluetooth connects.
 servers:
-  - url: https://sitstand.internal.lowther.me
+  - url: /
 security:
   - bearerAuth: []
 paths:

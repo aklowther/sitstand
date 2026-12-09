@@ -144,7 +144,7 @@ mcp_servers:
     auth_value: os.environ/SITSTAND_API_TOKEN
 ```
 
-Check the exact keys against your LiteLLM version's MCP docs. If you proxy through nginx, set `proxy_read_timeout` to at least 60s, because a cold Bluetooth connect can take about 25s.
+This was checked against LiteLLM 1.113.0. LiteLLM blocks requests to LAN hosts by default, so add the host to `general_settings.user_url_allowed_hosts`. LiteLLM fetches the spec only when it loads its config, so if the Pi is down at that moment, restart LiteLLM once the Pi is back. If you proxy through nginx, set `proxy_read_timeout` to at least 60s, because a cold Bluetooth connect can take about 25s.
 
 ## How It Works
 
